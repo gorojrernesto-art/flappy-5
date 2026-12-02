@@ -1,0 +1,167 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Flappy Bird</title>
+<style>
+  html, body { margin: 0; min-height: 100%; background: #1d2b3a; font-family: sans-serif; color: #fff; }
+  body { display: flex; flex-direction: column; align-items: center; padding: 10px 0; }
+  #wrap { width: 320px; max-width: 100vw; }
+  canvas { display: block; background: #70c5ce; width: 100%; touch-action: manipulation; }
+  #bar { display: flex; align-items: center; gap: 8px; padding: 6px 4px; font-size: 14px; }
+  #name { flex: 1; padding: 6px; font-size: 14px; border: 0; border-radius: 4px; }
+  #board h3 { margin: 16px 0 6px; }
+  #board ol { margin: 0; padding-left: 24px; font-size: 15px; line-height: 1.6; }
+</style>
+</head>
+<body>
+<div id="wrap">
+  <div id="bar">
+    <label for="name">Name:</label>
+    <input id="name" maxlength="12" placeholder="Enter your name">
+  </div>
+  <canvas id="game" width="320" height="480"></canvas>
+  <div id="board">
+    <h3>Leaderboard</h3>
+    <ol id="lb"></ol>
+  </div>
+</div>
+
+<script>
+const $ = id => document.getElementById(id);
+
+/* ---------- Leaderboard (stored in Cloudflare KV via /api/scores) ---------- */
+$("name").value = localStorage.getItem("fb_name") || "";
+$("name").addEventListener("input", () => localStorage.setItem("fb_name", $("name").value));
+
+function showBoard(rows) {
+  const list = $("lb");
+  list.innerHTML = "";
+  if (!rows.length) { list.innerHTML = "<li>No scores yet</li>"; return; }
+  rows.forEach(r => {
+    const li = document.createElement("li");
+    li.textContent = r.name + " - " + r.score;
+    list.appendChild(li);
+  });
+}
+
+async function loadBoard() {
+  try {
+    const res = await fetch("/api/scores");
+    showBoard(await res.json());
+  } catch { $("lb").innerHTML = "<li>Leaderboard unavailable</li>"; }
+}
+
+async function submitScore() {
+  const name = $("name").value.trim();
+  if (!name || score < 1) return;
+  try {
+    const res = await fetch("/api/scores", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ name, score })
+    });
+    if (res.ok) showBoard(await res.json());
+  } catch {}
+}
+
+/* ---------- Game ---------- */
+const canvas = $("game");
+const ctx = canvas.getContext("2d");
+const GRAVITY = 0.35, FLAP = -6, PIPE_W = 50, GAP = 130, SPEED = 2;
+let bird, pipes, score, best = Number(localStorage.getItem("fb_best")) || 0, state, frame;
+
+function reset() {
+  bird = { x: 70, y: 220, vy: 0, r: 12 };
+  pipes = [];
+  score = 0;
+  frame = 0;
+  state = "ready"; // ready | playing | over
+}
+
+function flap() {
+  if (state === "ready") state = "playing";
+  if (state === "playing") bird.vy = FLAP;
+  else if (state === "over") reset();
+}
+
+document.addEventListener("keydown", e => {
+  if (e.code === "Space" && document.activeElement.tagName !== "INPUT") { e.preventDefault(); flap(); }
+});
+canvas.addEventListener("pointerdown", flap);
+
+function gameOver() {
+  state = "over";
+  localStorage.setItem("fb_best", best);
+  submitScore();
+}
+
+function update() {
+  if (state !== "playing") return;
+  frame++;
+  bird.vy += GRAVITY;
+  bird.y += bird.vy;
+
+  if (frame % 90 === 1) {
+    pipes.push({ x: canvas.width, top: 60 + Math.random() * (canvas.height - GAP - 120), scored: false });
+  }
+  for (const p of pipes) {
+    p.x -= SPEED;
+    if (!p.scored && p.x + PIPE_W < bird.x) { p.scored = true; score++; best = Math.max(best, score); }
+    const hitX = bird.x + bird.r > p.x && bird.x - bird.r < p.x + PIPE_W;
+    const hitY = bird.y - bird.r < p.top || bird.y + bird.r > p.top + GAP;
+    if (hitX && hitY && state === "playing") gameOver();
+  }
+  pipes = pipes.filter(p => p.x > -PIPE_W);
+  if ((bird.y + bird.r > canvas.height - 20 || bird.y - bird.r < 0) && state === "playing") gameOver();
+}
+
+function text(str, y, size) {
+  ctx.fillStyle = "#fff";
+  ctx.strokeStyle = "#000";
+  ctx.lineWidth = 4;
+  ctx.textAlign = "center";
+  ctx.font = `bold ${size}px sans-serif`;
+  ctx.strokeText(str, canvas.width / 2, y);
+  ctx.fillText(str, canvas.width / 2, y);
+}
+
+function draw() {
+  ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+  ctx.fillStyle = "#3aa655";
+  for (const p of pipes) {
+    ctx.fillRect(p.x, 0, PIPE_W, p.top);
+    ctx.fillRect(p.x, p.top + GAP, PIPE_W, canvas.height);
+  }
+
+  ctx.fillStyle = "#ded895";
+  ctx.fillRect(0, canvas.height - 20, canvas.width, 20);
+
+  ctx.fillStyle = "#f7d02c";
+  ctx.beginPath();
+  ctx.arc(bird.x, bird.y, bird.r, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.fillStyle = "#000";
+  ctx.beginPath();
+  ctx.arc(bird.x + 5, bird.y - 3, 2, 0, Math.PI * 2);
+  ctx.fill();
+
+  text(score, 50, 36);
+  if (state === "ready") text("Tap or press Space", 300, 22);
+  if (state === "over") {
+    text("Game over", 220, 34);
+    text("Best: " + best, 255, 20);
+    text("Tap to restart", 290, 18);
+  }
+}
+
+function loop() { update(); draw(); requestAnimationFrame(loop); }
+
+reset();
+loadBoard();
+loop();
+</script>
+</body>
+</html>
